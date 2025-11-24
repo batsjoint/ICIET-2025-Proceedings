@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Auto Flipbook (Single Page) – PDF.js + Turn.js</title>
+
+<!-- jQuery (required by turn.js) -->
+<script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+
+<!-- Turn.js (flipbook) -->
+<script src="https://cdn.jsdelivr.net/gh/blasten/turn.js/turn.min.js"></script>
+
+<!-- PDF.js -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.14.305/pdf.min.js"></script>
+
+<style>
+  :root {
+    --bg: #045c51;
+    --card: #ffffff;
+  }
+
+  html,body {
+    height:100%;
+    margin:0;
+    background: var(--bg);
+    font-family: Inter, Arial, sans-serif;
+    color: white;
+    -webkit-font-smoothing:antialiased;
+  }
+
+  /* centered layout */
+  .wrap {
+    min-height:100%;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    flex-direction:column;
+    gap:20px;
+    padding:30px;
+    box-sizing:border-box;
+  }
+
+  /* start button */
+  #startBtn {
+    font-size:70px;
+    padding:14px 26px;
+    border-radius:8px;
+    border: none;
+    background: #5C040F;
+    color: white;
+    cursor: pointer;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.4);
+  }
+
+  /* countdown big numbers */
+  #countdown {
+    font-size: 140px;
+    font-weight: 700;
+    letter-spacing: 6px;
+    display: none;
+    line-height: 1;
+  }
+
+  /* curtains (hidden initially) */
+  #curtain-left, #curtain-right {
+    position: fixed;
+    top: 0;
+    height: 100%;
+    width: 50%;
+    background: linear-gradient(180deg,#0d9fb6,#0d9fb6);
+    z-index: 9998;
+    transform: translateX(0);
+    transition: transform 1.2s cubic-bezier(.2,.9,.2,1);
+    box-shadow: inset 0 0 40px rgba(0,0,0,0.6);
+  }
+
+  #curtain-left { left:0; display:none; }
+  #curtain-right { right:0; display:none; }
+
+  /* container for flipbook — hidden until reveal */
+  #viewerWrap {
+    width: 920px;              /* book outer size */
+    max-width: calc(100vw - 60px);
+    height: 620px;
+    max-height: calc(100vh - 120px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    transform: scale(0.86);
+    opacity: 0;
+    transition: transform 700ms cubic-bezier(.2,.9,.2,1), opacity 700ms ease;
+    z-index: 50;
+  }
+
+  /* the flipbook element used by turn.js */
+  #flipbook {
+    width: 700px;             /* inner book width (page width for single page) */
+    height: 900px;
+    margin: 0 auto;
+  }
+
+  /* each page wrapper (turn.js expects direct children) */
+  .page {
+    width: 100%;
+    height: 100%;
+    background: white;
+    overflow: hidden;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+  }
+
+  /* canvas inside page - will fill */
+  .page canvas {
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: contain;
+    display:block;
+  }
+
+  /* small instruction text */
+  .hint {
+    color: #cbd5e1;
+    font-size: 14px;
+    margin-top: 8px;
+    text-align:center;
+  }
+</style>
+</head>
+<body>
+  <!-- curtains (hidden at start) -->
+  <div id="curtain-left"></div>
+  <div id="curtain-right"></div>
+
+  <div class="wrap">
+    <button id="startBtn">Open Proceedings</button>
+    <div id="countdown"></div>
+
+    <!-- viewerWrap holds the flipbook; initially hidden -->
+    <div id="viewerWrap">
+      <div id="flipbook"></div>
+    </div>
+
+    
+  </div>
+
+<script>
+/* ========== Configuration ========== */
+const PDF_URL = "ICIET2025_Proceeding__V5.1For Web site.pdf"; // <-- Replace with your PDF URL or path
+const COUNTDOWN_SECONDS = 10;            // seconds for countdown
+const AUTO_FLIP_COUNT = 18;              // how many automatic flips
+const AUTO_FLIP_INTERVAL_MS = 2000;     // 2 seconds between flips
+
+/* ========== Setup PDF.js worker ========== */
+const pdfjsLib = window['pdfjs-dist/build/pdf'];
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.14.305/pdf.worker.min.js';
+
+/* ========== DOM elements ========== */
+const startBtn = document.getElementById('startBtn');
+const countdownEl = document.getElementById('countdown');
+const curtainLeft = document.getElementById('curtain-left');
+const curtainRight = document.getElementById('curtain-right');
+const viewerWrap = document.getElementById('viewerWrap');
+const flipbookEl = document.getElementById('flipbook');
+
+let pdfDoc = null;
+let totalPages = 0;
+let autoFlipTimer = null;
+let autoFlipDone = 0;
+
+/* ---------- Handlers ---------- */
+startBtn.addEventListener('click', () => {
+  startBtn.style.display = 'none';
+  startCountdown(COUNTDOWN_SECONDS);
+});
+
+/* Countdown display */
+function startCountdown(seconds) {
+  countdownEl.style.display = 'block';
+  countdownEl.textContent = seconds;
+
+  const interval = setInterval(() => {
+    seconds--;
+    if (seconds > 0) {
+      countdownEl.textContent = seconds;
+    } else {
+      clearInterval(interval);
+      countdownEl.style.display = 'none';
+      // show curtains then open
+      showCurtainsThenOpen();
+    }
+  }, 1000);
+}
+
+/* Show curtains (make them visible) then perform open animation */
+function showCurtainsThenOpen() {
+  curtainLeft.style.display = 'block';
+  curtainRight.style.display = 'block';
+
+  // Slight delay to ensure CSS paint
+  setTimeout(() => {
+    curtainLeft.style.transform = 'translateX(-100%)';
+    curtainRight.style.transform = 'translateX(100%)';
+  }, 40);
+
+  // After curtain animation completes (match transition 1.2s), reveal PDF and initialize flipbook
+  setTimeout(() => {
+    // Reveal viewer with zoom-in
+    revealViewerAndInitFlipbook();
+  }, 1250);
+}
+
+/* Reveal the flipbook container and initialize PDF -> canvases -> turn.js */
+async function revealViewerAndInitFlipbook() {
+  // Show viewer element with zoom-in effect
+  viewerWrap.style.display = 'flex';
+  // wait a frame then apply scale/opacity for smooth transition
+  requestAnimationFrame(() => {
+    viewerWrap.style.transform = 'scale(1)';
+    viewerWrap.style.opacity = '1';
+  });
+
+  try {
+    pdfDoc = await pdfjsLib.getDocument(PDF_URL).promise;
+    totalPages = pdfDoc.numPages || 0;
+    // Build empty page containers first
+    buildPageContainers(totalPages);
+
+    // Render all pages (sequentially)
+    for (let p = 1; p <= totalPages; p++) {
+      // render each page and await it to avoid flooding
+      await renderPdfPageToCanvas(pdfDoc, p);
+    }
+
+    // Initialize turn.js after pages rendered
+    initTurnJS();
+
+    // start automatic flips after a short delay so the initial zoom completes
+    setTimeout(startAutoFlipSequence, 1000);
+
+  } catch (err) {
+    console.error("Failed to load/parse PDF:", err);
+    alert("Error loading the PDF. Check console and verify the PDF_URL path.");
+  }
+}
+
+/* Create page wrapper elements for turn.js (single-page mode) */
+function buildPageContainers(nPages) {
+  flipbookEl.innerHTML = '';
+  for (let i = 1; i <= nPages; i++) {
+    const pg = document.createElement('div');
+    pg.className = 'page';
+    // A canvas will be appended where PDF page will be rendered
+    const canvas = document.createElement('canvas');
+    canvas.id = `page-canvas-${i}`;
+    pg.appendChild(canvas);
+    flipbookEl.appendChild(pg);
+  }
+}
+
+/* Render a single PDF page into the canvas for that page index */
+async function renderPdfPageToCanvas(pdf, pageNum) {
+  const page = await pdf.getPage(pageNum);
+
+  // Determine ideal scale to fit our flipbook page size (we target flipbookEl child size)
+  // get container dimensions (flipbook desired width/height)
+  const pageWidth = 700;   // match CSS width of flipbook
+  const pageHeight = 900;  // match CSS height of flipbook
+
+  // PDF viewport at scale=1 gives us width/height in px; we compute necessary scale
+  const viewport1 = page.getViewport({ scale: 1 });
+  const scaleX = pageWidth / viewport1.width;
+  const scaleY = pageHeight / viewport1.height;
+  const scale = Math.min(scaleX, scaleY);
+
+  const viewport = page.getViewport({ scale: scale });
+  const canvas = document.getElementById(`page-canvas-${pageNum}`);
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+
+  const ctx = canvas.getContext('2d');
+
+  // White background for PDF page
+  ctx.save();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.restore();
+
+  const renderCtx = {
+    canvasContext: ctx,
+    viewport: viewport
+  };
+
+  await page.render(renderCtx).promise;
+}
+
+/* Initialize turn.js in single page display mode */
+function initTurnJS() {
+  // Destroy if already initialized
+  if ($(flipbookEl).data('turn')) {
+    $(flipbookEl).turn('destroy').empty();
+    // Rebuild pages if required
+    // (we already created pages above into flipbookEl)
+  }
+
+  // Use turn.js with single display
+  $(flipbookEl).turn({
+    width: 700,
+    height: 900,
+    display: 'single',   // single-page mode (Option B)
+    autoCenter: true,
+    duration: 600,
+    elevation: 50,
+    gradients: true,
+    acceleration: true,
+    // when page changes, you can detect events:
+    when: {
+      turned: function(event, page) {
+        // optional: you can run logic when page is turned
+        // console.log('turned to page', page);
+      }
+    }
+  });
+}
+
+/* Automatic page flipping sequence:
+   Flip to next page every AUTO_FLIP_INTERVAL_MS until AUTO_FLIP_COUNT times or no more pages
+*/
+function startAutoFlipSequence() {
+  autoFlipDone = 0;
+
+  // if there are 0 or 1 pages, nothing to flip
+  if (!pdfDoc || totalPages <= 1) return;
+
+  autoFlipTimer = setInterval(() => {
+    // if we already did requested flips, stop
+    if (autoFlipDone >= AUTO_FLIP_COUNT) {
+      clearInterval(autoFlipTimer);
+      return;
+    }
+
+    // Current page
+    const current = $(flipbookEl).turn('page');
+
+    // If current is last page, stop early
+    if (current >= totalPages) {
+      clearInterval(autoFlipTimer);
+      return;
+    }
+
+    // Flip to next page
+    $(flipbookEl).turn('next');
+    autoFlipDone++;
+
+    // If reached the end or done count, clear on next check
+    if (autoFlipDone >= AUTO_FLIP_COUNT || $(flipbookEl).turn('page') >= totalPages) {
+      // allow last flip animation to complete before clearing
+      setTimeout(() => clearInterval(autoFlipTimer), AUTO_FLIP_INTERVAL_MS);
+    }
+  }, AUTO_FLIP_INTERVAL_MS);
+}
+
+</script>
+</body>
+</html>
